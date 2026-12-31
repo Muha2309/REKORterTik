@@ -3,7 +3,6 @@ services:
     build: .
     image: rekortertik
     init: true
-    user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       # Только этот компьютер: авторизации в приложении нет.
       - "127.0.0.1:${PORT:-8000}:8000"

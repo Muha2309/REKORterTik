@@ -24,11 +24,12 @@ RUN python3 -m venv /opt/venv \
 COPY backend/ /app/backend/
 RUN pip install --no-cache-dir --no-deps /app/backend
 COPY --from=web /web/dist /app/web
+COPY docker-entrypoint.sh /usr/local/bin/
 
 ENV REKORTERTIK_DATA_DIR=/data REKORTERTIK_FRONTEND_DIR=/app/web REKORTERTIK_HOST=0.0.0.0
 WORKDIR /app
-USER 1000:1000
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s \
     CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["python", "-m", "rekortertik.api.server"]
