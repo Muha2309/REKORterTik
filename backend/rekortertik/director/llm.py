@@ -9,6 +9,7 @@ import base64
 import json
 import logging
 from pathlib import Path
+from typing import Any
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
@@ -86,7 +87,7 @@ def review_segment(candidate: Candidate, settings: LLMSettings, content_type: Co
         for frame in frames[:3]:
             encoded = base64.b64encode(frame.read_bytes()).decode()
             content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}})
-    body = {
+    body: dict[str, Any] = {
         "model": settings.model or DEFAULT_MODELS[settings.provider], "temperature": 0.4,
         "response_format": {"type": "json_object"},
         "messages": [
@@ -94,6 +95,10 @@ def review_segment(candidate: Candidate, settings: LLMSettings, content_type: Co
             {"role": "user", "content": content if len(content) > 1 else content[0]["text"]},
         ],
     }
+    if settings.provider == "ollama":  # LM Studio принимает только json_schema; Ollama понимает оба варианта
+        body["response_format"] = {"type": "json_schema", "json_schema": {
+            "name": "review", "schema": SegmentReview.model_json_schema()}}
+        body["reasoning_effort"] = "none"
     headers = {"Authorization": f"Bearer {key.get_secret_value()}"} if key else {}
     http = client or httpx.Client(timeout=120)
     try:

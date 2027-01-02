@@ -1,3 +1,4 @@
+import os
 import subprocess
 
 import pytest
@@ -14,6 +15,7 @@ from rekortertik.schemas import (
     OutputSettings,
     ProcessingSettings,
 )
+from rekortertik.video_editor.render import _filter_path
 
 pytestmark = pytest.mark.ffmpeg
 SETTINGS = ProcessingSettings(ocr=False, max_pause=0.8)
@@ -31,6 +33,17 @@ def test_probe(sample_video):
     media = probe(sample_video)
     assert (media.width, media.height, round(media.fps)) == (640, 360, 25)
     assert abs(media.duration - 10) < 0.2 and media.audio_tracks[0].codec == "aac"
+
+
+def test_subtitle_path_with_special_characters(tmp_path):
+    folder = tmp_path / ("it's, [a];b" + ("" if os.name == "nt" else ":"))  # в Windows двоеточие уже есть в C:
+    folder.mkdir()
+    subtitles = folder / "s.ass"
+    subtitles.write_text("[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Start, End, Text\n", encoding="utf-8")
+    result = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=0.1", "-filter_complex",
+                             f"[0:v]ass=filename={_filter_path(subtitles)}[v]", "-map", "[v]", "-f", "null", "-"],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_exact_cut(sample_video):

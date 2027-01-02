@@ -72,8 +72,9 @@ def _video_chain(i: int, shot: CropShot, width: int, height: int, fps: int, medi
 
 def _filter_path(path: Path) -> str:
     value = str(path).replace("\\", "/")
-    for char in ("\\", ":", "'", ",", "[", "]", ";"):
-        value = value.replace(char, f"\\{char}")
+    # FFmpeg снимает экранирование дважды: сначала для графа, потом для параметров фильтра (важно для C:\ в Windows)
+    for special in ("\\':", "\\',[];"):
+        value = "".join(f"\\{c}" if c in special else c for c in value)
     return value
 
 

@@ -2,6 +2,7 @@ import json
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from rekortertik.config import get_config
 from rekortertik.director.llm import available, review_segment
@@ -66,6 +67,21 @@ def test_llm_answer_is_validated_and_retried(candidate):
     assert answer and answer.title == "Почему бросают новое дело"
     broken = json.dumps(review(hook_score=500))
     assert review_segment(candidate, settings, ContentType.diy, [], [], client(broken, broken)) is None
+
+
+@pytest.mark.parametrize("provider,expected", [("ollama", "json_schema"), ("openai", "json_object")])
+def test_answer_format_depends_on_provider(candidate, monkeypatch, provider, expected):
+    monkeypatch.setattr(get_config(), "openai_api_key", SecretStr("test"))
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(review())}}]})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    assert review_segment(candidate, LLMSettings(provider=provider, model="test"), ContentType.diy, [], [], http)
+    assert sent[0]["response_format"]["type"] == expected
+    assert ("reasoning_effort" in sent[0]) == (provider == "ollama")
 
 
 def test_llm_facts_are_checked(candidate):
