@@ -1,0 +1,23 @@
+services:
+  app:
+    build: .
+    image: rekortertik
+    init: true
+    ports:
+      # Только этот компьютер: авторизации в приложении нет.
+      - "127.0.0.1:${PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REKORTERTIK_DATA_DIR: /data
+      REKORTERTIK_MEDIA_ROOTS: /media/videos
+      REKORTERTIK_OLLAMA_BASE_URL: ${REKORTERTIK_OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data:/data
+      # Ваша папка с архивом видео. Только чтение: приложение не может изменить оригиналы.
+      - ${VIDEOS_DIR:-./data/media}:/media/videos:ro
+    stop_grace_period: 20s
+    restart: unless-stopped
