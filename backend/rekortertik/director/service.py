@@ -25,7 +25,7 @@ from ..profanity import clean_text, clean_words, is_profane
 from ..profanity import spans as profane_spans
 from ..scene_analysis.audio import AudioFeatures, assign_speakers, detect_events, extract_features
 from ..scene_analysis.visual import analyze_visual, dense_faces, exact_cuts, grab_frame, read_screen_text
-from ..scene_analysis.windows import WindowSearch, detect_windows, load_frames, spread, still_there
+from ..scene_analysis.windows import WindowSearch, check_clip, detect_recording, load_frames, spread
 from ..schemas import (
     AudioAnalysis,
     AudioSettings,
@@ -276,29 +276,22 @@ class Director:
         def search() -> WindowSearch:
             count = int(min(48, max(12, media.duration / 30)))
             try:
-                return WindowSearch(windows=detect_windows(load_frames(source, media, spread(0, media.duration, count), folder)))
+                return WindowSearch(windows=detect_recording(load_frames(source, media, spread(0, media.duration, count), folder)))
             except (RekorterError, OSError) as exc:
                 log.warning("Окна видеочата не определены: %s", exc)
                 return WindowSearch()
 
-        return self.cache.get_or_compute(key, "windows", {"v": 1}, WindowSearch, search).windows
+        return self.cache.get_or_compute(key, "windows", {"v": 2}, WindowSearch, search).windows
 
     def clip_windows(self, source: Path, key: str, media: MediaInfo, chat: ChatSettings, start: float,
-                     end: float) -> ChatWindows | None:
+                     end: float) -> WindowSearch:
         """Уточняет окна для одного момента: их могли подвинуть, или в этом месте идёт уже не видеочат."""
         whole = self.recording_windows(source, key, media, chat)
         if whole is None or chat.windows:
-            return whole
-
-        def search() -> WindowSearch:
-            frames = load_frames(source, media, spread(start, end, 14), self.cache.dir_for(key) / "windows")
-            # Общие окна надёжнее: за короткий момент и неподвижный шкаф выглядит рамкой.
-            if still_there(frames, whole):
-                return WindowSearch(windows=whole)
-            return WindowSearch(windows=detect_windows(frames, own_near=whole.own))
-
-        return self.cache.get_or_compute(key, "clip-windows", {"v": 1, "whole": whole.model_dump(), "start": start, "end": end}, WindowSearch,
-                                         search).windows
+            return WindowSearch(windows=whole)
+        return self.cache.get_or_compute(
+            key, "clip-windows", {"v": 2, "start": start, "end": end, "whole": whole.model_dump()}, WindowSearch,
+            lambda: check_clip(load_frames(source, media, spread(start, end, 14), self.cache.dir_for(key) / "windows"), whole))
 
     # ---------- 5. План монтажа ----------
     def create_edit_plan(self, source: Path, analysis: VideoAnalysis, candidate: Candidate, hooks: list[Hook],
@@ -315,7 +308,8 @@ class Director:
             cuts = [e.start for e in events if e.kind == "scene_cut"]
         layout = o.layout or settings.layout
         chat_settings = o.chat or settings.chat
-        windows = self.clip_windows(source, fingerprint(source), analysis.media, chat_settings, start, end)
+        found = self.clip_windows(source, fingerprint(source), analysis.media, chat_settings, start, end)
+        windows = found.windows
         dense = []
         if fmt == ClipFormat.vertical and layout in (LayoutMode.auto, LayoutMode.face, LayoutMode.split, LayoutMode.chat):
             try:
@@ -330,13 +324,7 @@ class Director:
         if windows:
             chat = plan_chat(windows, chat_settings.blur, dense or [f for f in analysis.visual.faces if start <= f.t <= end],
                              analysis.media)
-        warning = ""
-        if chat_settings.mode != "off" and chat_settings.blur != "off":
-            whole = self.recording_windows(source, fingerprint(source), analysis.media, chat_settings)
-            if whole and not windows:
-                warning = "В этом моменте видеочат не найден, лица не размыты. Проверьте клип или укажите окна вручную."
-            elif whole != windows:
-                warning = "Окна видеочата в этом моменте стоят иначе, чем в остальной записи. Проверьте размытие."
+        warning = found.warning if chat_settings.blur != "off" else ""
         words = [w.model_copy(update={"text": o.word_fixes[f"{w.start:.2f}"].strip()[:60]})
                  if o.word_fixes.get(f"{w.start:.2f}", "").strip() else w for w in words]
         censor = settings.censor if o.censor is None else o.censor

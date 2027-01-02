@@ -9,7 +9,13 @@ from rekortertik.director import PlanOptions
 from rekortertik.ingestion.service import probe
 from rekortertik.layout_engine import build_shots, plan_chat
 from rekortertik.scene_analysis.face_mask import draw_mask
-from rekortertik.scene_analysis.windows import detect_windows, find_pair, still_there
+from rekortertik.scene_analysis.windows import (
+    check_clip,
+    detect_recording,
+    detect_windows,
+    find_pair,
+    still_there,
+)
 from rekortertik.schemas import (
     Area,
     Box,
@@ -52,6 +58,54 @@ def screen(count=14, left=(40, 60, 440, 400), right=(480, 60, 920, 400), shelf=T
         cv2.circle(f, (px, (y0 + y1) // 2), 60, (90, 120, 200), -1)
         frames.append(f)
     return frames
+
+
+def site(kind, count=14, seed=3, scale=1.0):
+    """Две настоящие раскладки: чат на весь экран с полосой кнопок снизу и чат внутри программы для стрима."""
+    rng = np.random.default_rng(seed)
+    if kind == "full":
+        left, right = (0, 0, 480, 444), (480, 0, 960, 444)
+    else:
+        left = (190, 147, 190 + int(287 * scale), 147 + int(246 * scale))
+        right = (left[2] + 1, 147, left[2] + 1 + int(292 * scale), left[3])
+    room = cv2.GaussianBlur(rng.integers(90, 200, (right[3] - right[1], right[2] - right[0], 3), np.uint8), (0, 0), 20)
+    room[:, 90:96], room[150:156] = 30, 40  # шкаф и край стола
+    frames = []
+    for i in range(count):
+        f = np.full((600, 960, 3), 24, np.uint8)
+        if kind == "full":
+            cv2.rectangle(f, (6, 450), (954, 588), (44, 44, 44), -1)
+            for y in (570, 576):
+                f[y:y + 2, 6:954] = 90
+            for x in (20, 140, 260, 500, 620, 800):
+                cv2.rectangle(f, (x, 470), (x + 100, 540), (200, 90, 40), -1)
+        else:
+            for x in range(0, 960, 60):
+                f[:, x:x + 1] = 60
+            for y in range(0, 600, 40):
+                f[y:y + 1, :] = 60
+            cv2.rectangle(f, (186, 120), (774, 474), (50, 50, 50), -1)
+            for x in (200, 300, 400, 560, 660):
+                cv2.rectangle(f, (x, left[3] + 12), (x + 80, left[3] + 50), (180, 120, 40), -1)
+        x0, y0, x1, y1 = left
+        f[y0:y1, x0:x1] = cv2.resize(rng.integers(40, 255, (5, 6, 3), np.uint8), (x1 - x0, y1 - y0))
+        x0, y0, x1, y1 = right
+        f[y0:y1, x0:x1] = cv2.add(room, rng.integers(0, 8, room.shape, np.uint8))
+        for part in (0.3, 0.7):
+            px = x0 + int((x1 - x0) * part) + int(rng.integers(-15, 15))
+            cv2.ellipse(f[y0:y1, x0:x1], (px - x0, int((y1 - y0) * 0.75)), ((x1 - x0) // 7, (y1 - y0) // 3), 0, 0, 360, (60, 60, 60 + 9 * i), -1)
+        frames.append(f)
+    faces = [[((r[0] + r[2]) / 2, (r[1] + r[3]) / 2) for r in (left, right)] if i % 2 else [] for i in range(count)]
+    return frames, faces, left, right
+
+
+@pytest.mark.parametrize("kind,scale,seed", [("full", 1, 3), ("full", 1, 4), ("studio", 1, 3), ("studio", 0.9, 5)])
+def test_site_buttons_stay_outside(kind, scale, seed):
+    frames, faces, left, right = site(kind, seed=seed, scale=scale)
+    pair = find_pair(frames, faces)
+    assert pair is not None
+    a, b = sorted(pair)
+    assert near(a, left) and near(b, right), (a, b, left, right)
 
 
 def near(rect, wanted):
@@ -166,7 +220,6 @@ def test_guest_is_hidden_in_horizontal_format(chat_video, tmp_path):
 def test_director_uses_manual_windows_and_warns_when_lost(director, chat_video, monkeypatch):
     from conftest import make_transcript
 
-    from rekortertik.director.service import WindowSearch
     from rekortertik.scoring import Window, score_window
     media = probe(chat_video)
     settings = ProcessingSettings(ocr=False, min_clip=3)
@@ -175,11 +228,35 @@ def test_director_uses_manual_windows_and_warns_when_lost(director, chat_video, 
     manual = PlanOptions(chat=ChatSettings(windows=WINDOWS))
     plan = director.create_edit_plan(chat_video, analysis, candidate, [], settings, manual)
     assert plan.chat and plan.chat.windows == WINDOWS and plan.shots[0].layout == "chat" and not plan.privacy_warning
-    monkeypatch.setattr(director, "recording_windows", lambda *_: WINDOWS)
-    monkeypatch.setattr(director, "clip_windows", lambda *_: WindowSearch().windows)
+    monkeypatch.setattr(director, "recording_windows", lambda *_: ChatWindows(
+        guest=Area(x=0.1, y=0.3, w=0.3, h=0.3), own=Area(x=0.6, y=0.3, w=0.3, h=0.3)))
     lost = director.create_edit_plan(chat_video, analysis, candidate, [], settings)
-    assert lost.chat is None
+    assert lost.chat is None  # других окон на этих кадрах нет: лиц не видно
     assert any(i.code == "privacy" for i in director.validate_edit_plan(lost, media).issues)
+
+
+@pytest.fixture
+def faces_in_both(monkeypatch):
+    class TwoFaces:
+        def __init__(self, *_):
+            pass
+
+        def find(self, _):
+            return [Box(x=0.3, y=0.35, w=0.05, h=0.1), Box(x=0.6, y=0.35, w=0.05, h=0.1)]
+
+    monkeypatch.setattr("rekortertik.scene_analysis.windows.FaceDetector", TwoFaces)
+
+
+def test_window_size_may_change_inside_recording(faces_in_both):
+    small, big = site("studio", count=18, scale=0.85)[0], site("studio", count=18)[0]
+    whole = detect_recording(small + big)
+    assert whole and whole.own.x > whole.guest.x
+    for frames, width in ((small[:14], 0.85), (big[:14], 1)):
+        found = check_clip(frames, whole)
+        assert found.windows and not found.warning
+        assert abs(found.windows.guest.w - 287 * width / 960) < 0.012
+    assert check_clip(small[:9] + big[:5], whole).warning
+    assert check_clip([np.full((600, 960, 3), 30, np.uint8)] * 14, whole).windows is None
 
 
 def test_subtitles_move_under_the_seam():
