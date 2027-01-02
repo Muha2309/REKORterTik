@@ -12,6 +12,7 @@ from rekortertik.profanity import clean_text, clean_words, is_profane, spans
 from rekortertik.schemas import (
     CropShot,
     EditPlan,
+    Listener,
     TimeSpan,
     Transcript,
     TranscriptSegment,
@@ -147,3 +148,21 @@ def test_review_survives_bad_answers(sample_video):
     assert review and (review.viewers, review.left_early, review.leave_at, review.rejected) == (6, 6, 2, 6)
     assert [(i.votes, i.fix) for i in review.issues] == [(6, "исправить")]
     assert review_clip(sample_video, PLAN, lambda *_: None) is None
+
+
+def test_prompted_hearing_needs_confidence(director, tmp_path):
+    class Hinted:
+        def recognize(self, samples, language, translate, prompt, tick):
+            if not prompt:
+                return "ru", [part(0, "ссоры объясни", 0.9)]
+            found = part(0, "блядь ссоры сука объясни", 0.9)
+            found.words[0].probability = 0.3
+            return "ru", [found]
+
+    director._recognizer = lambda _: Hinted()
+    voice = tmp_path / "v.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=d=3:a=0.1", str(voice)], check=True)
+    plan = PLAN.model_copy(update={"listener": Listener(model="tiny", language="ru"), "start_time": 10.0,
+                                   "shots": [CropShot(start=10, end=13, layout="face")]})
+    [span] = director._listener(plan, tmp_path, lambda _: None)(voice)
+    assert 10.7 < span.start < 10.8  # «сука» звучит на 0,8 с; неуверенное слово пропущено

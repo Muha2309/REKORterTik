@@ -78,6 +78,7 @@ from .llm import SegmentReview, ask_text, available, review_segment
 
 log = logging.getLogger(__name__)
 
+SWEAR_PROMPT = "Блядь, сука, пиздец, нахуй, ебать."
 StageProgress = Callable[[str, float], None]
 
 
@@ -427,11 +428,13 @@ class Director:
             progress(0)
             wav = folder / "listen.wav"
             run_ffmpeg(["-i", str(voice), "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)])
-            _, segments = recognizer.recognize(read_wav(wav, 0, wav_duration(wav)), who.language, False, "",
-                                               lambda _: progress(0))
-            words = [w.model_copy(update={"start": w.start + plan.start_time, "end": w.end + plan.start_time})
-                     for s in segments for w in s.words if is_profane(w.text)]
-            return [s for s in profane_spans(words) if any(a < s.end and b > s.start for a, b in heard)]
+            samples, words = read_wav(wav, 0, wav_duration(wav)), []
+            # Whisper любит смягчать мат. С подсказкой он его пишет, но может и внушить, поэтому там нужна уверенность.
+            for prompt, sure in (("", 0.0), (SWEAR_PROMPT, 0.5)):
+                _, segments = recognizer.recognize(samples, who.language, False, prompt, lambda _: progress(0))
+                words += [w.model_copy(update={"start": w.start + plan.start_time, "end": w.end + plan.start_time})
+                          for s in segments for w in s.words if is_profane(w.text) and w.probability >= sure]
+            return [s for s in profane_spans(sorted(words, key=lambda w: w.start)) if any(a < s.end and b > s.start for a, b in heard)]
 
         return listen
 
