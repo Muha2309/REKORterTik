@@ -1,0 +1,199 @@
+import subprocess
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pytest
+
+from rekortertik.director import PlanOptions
+from rekortertik.ingestion.service import probe
+from rekortertik.layout_engine import build_shots, plan_chat
+from rekortertik.scene_analysis.face_mask import draw_mask
+from rekortertik.scene_analysis.windows import detect_windows, find_pair, still_there
+from rekortertik.schemas import (
+    Area,
+    Box,
+    ChatPlan,
+    ChatSettings,
+    ChatWindows,
+    ClipFormat,
+    CropShot,
+    EditPlan,
+    FrameFaces,
+    LayoutMode,
+    MediaInfo,
+    OutputSettings,
+    ProcessingSettings,
+    SubtitleStyle,
+    VideoAnalysis,
+)
+from rekortertik.subtitle_engine import build_ass
+from rekortertik.video_editor.render import render
+
+WINDOWS = ChatWindows(guest=Area(x=0.05, y=0.1, w=0.4, h=0.6), own=Area(x=0.55, y=0.1, w=0.4, h=0.6))
+MEDIA = MediaInfo(duration=20, width=1920, height=1200, fps=30, video_codec="h264")
+
+
+def screen(count=14, left=(40, 60, 440, 400), right=(480, 60, 920, 400), shelf=True):
+    """Тёмный сайт с кнопками и два окна: слева всё меняется, справа стоит камера и двигается человек."""
+    rng = np.random.default_rng(1)
+    room = cv2.GaussianBlur(rng.integers(90, 200, (right[3] - right[1], right[2] - right[0], 3), np.uint8), (0, 0), 25)
+    if shelf:  # неподвижная мебель внутри окна не должна стать его границей
+        room[:, 120:128] = 20
+    frames = []
+    for _ in range(count):
+        f = np.full((600, 960, 3), 32, np.uint8)
+        f[480:530, 40:200], f[480:530, 300:460] = (200, 80, 40), (60, 60, 220)
+        x0, y0, x1, y1 = left
+        f[y0:y1, x0:x1] = cv2.resize(rng.integers(60, 255, (6, 8, 3), np.uint8), (x1 - x0, y1 - y0))
+        x0, y0, x1, y1 = right
+        f[y0:y1, x0:x1] = cv2.add(room, rng.integers(0, 8, room.shape, np.uint8))
+        px = x0 + 180 + int(rng.integers(0, 60))
+        cv2.circle(f, (px, (y0 + y1) // 2), 60, (90, 120, 200), -1)
+        frames.append(f)
+    return frames
+
+
+def near(rect, wanted):
+    return all(abs(a - b) <= 4 for a, b in zip(rect, wanted, strict=True))
+
+
+@pytest.mark.parametrize("left,right", [((40, 60, 440, 400), (480, 60, 920, 400)), ((10, 40, 470, 440), (480, 40, 950, 440))])
+def test_windows_are_found(left, right):
+    frames = screen(left=left, right=right)
+    faces = [[((left[0] + left[2]) / 2, 200), ((right[0] + right[2]) / 2, 200)]] * len(frames)
+    pair = find_pair(frames, faces)
+    assert pair is not None
+    a, b = sorted(pair)
+    assert near(a, left) and near(b, right)
+
+
+def test_own_window_is_the_steady_one(monkeypatch):
+    class TwoFaces:
+        def __init__(self, *_):
+            pass
+
+        def find(self, _):
+            return [Box(x=0.2, y=0.3, w=0.05, h=0.1), Box(x=0.7, y=0.3, w=0.05, h=0.1)]
+
+    monkeypatch.setattr("rekortertik.scene_analysis.windows.FaceDetector", TwoFaces)
+    frames = screen()
+    found = detect_windows(frames)
+    assert found and found.own.x > 0.45 and found.guest.x < 0.1
+    assert still_there(frames, found)
+    assert not still_there([np.full_like(f, 32) for f in frames], found)
+
+
+def test_ordinary_video_has_no_windows():
+    rng = np.random.default_rng(2)
+    frames = [cv2.GaussianBlur(rng.integers(0, 255, (540, 960, 3), np.uint8), (0, 0), 30) for _ in range(8)]
+    assert find_pair(frames, [[(300, 200), (700, 200)]] * 8) is None
+
+
+def faces(*xs):
+    return [FrameFaces(t=t, faces=[Box(x=x, y=0.3, w=0.05, h=0.12) for x in xs]) for t in range(10)]
+
+
+def test_chat_shots_keep_both_hosts():
+    chat = plan_chat(WINDOWS, "window", faces(0.2, 0.68, 0.8), MEDIA)
+    assert not chat.own_fit and abs(chat.own_x - 0.5) < 0.05
+    assert plan_chat(WINDOWS, "window", faces(0.2, 0.55, 0.9), MEDIA.model_copy(update={"width": 2600})).own_fit
+    shots = build_shots(VideoAnalysis(media=MEDIA), [(0, 5), (6, 10)], [], LayoutMode.auto, ClipFormat.vertical, True, [], chat)
+    assert [s.layout for s in shots] == [LayoutMode.chat] * 2
+    [plain] = build_shots(VideoAnalysis(media=MEDIA), [(0, 5)], [], LayoutMode.chat, ClipFormat.vertical, True)
+    assert plain.layout == LayoutMode.fit_blur  # окон нет
+
+
+def test_mask_hides_everything_when_face_is_lost():
+    face = [(0.5, 0.5, 0.2, 0.3)]
+    masks = draw_mask([face] * 5 + [[]] * 12)
+    assert masks[0, 60, 80] == 255 and masks[0, 0, 0] == 0
+    assert masks[6, 60, 80] == 255 and masks[6, 0, 0] == 0  # лицо пропало на мгновение
+    assert (masks[12] == 255).all()
+
+
+@pytest.fixture(scope="module")
+def chat_video(tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("chat") / "chat.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x202020:s=960x600:r=25:d=4",
+                    "-f", "lavfi", "-i", "testsrc2=s=384x360:r=25:d=4", "-f", "lavfi", "-i", "testsrc2=s=384x360:r=25:d=4",
+                    "-f", "lavfi", "-i", "sine=f=300:d=4", "-filter_complex",
+                    "[0][1]overlay=48:60[a];[a][2]overlay=528:60[v]", "-map", "[v]", "-map", "3:a",
+                    "-c:v", "libx264", "-preset", "ultrafast", str(path)], check=True)
+    return path
+
+
+def sharpness(image: np.ndarray) -> float:
+    return float(cv2.Laplacian(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+
+
+def first_frame(path: Path) -> np.ndarray:
+    reader = cv2.VideoCapture(str(path))
+    for _ in range(4):
+        ok, frame = reader.read()
+    assert ok
+    return frame
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("blur", ["window", "face", "off"])
+def test_guest_is_hidden_and_host_is_sharp(chat_video, tmp_path, blur):
+    plan = EditPlan(source=str(chat_video), start_time=0, end_time=4, chat=ChatPlan(windows=WINDOWS, blur=blur),
+                    shots=[CropShot(start=0, end=1.5, layout="chat"), CropShot(start=2, end=3.5, layout="chat", zoom=1.08)],
+                    subtitles=SubtitleStyle(enabled=False), output=OutputSettings(height=640, preset="ultrafast"))
+    path, _, _ = render(plan, probe(chat_video), tmp_path / f"{blur}.mp4", tmp_path)
+    frame = first_frame(path)
+    assert frame.shape[:2] == (640, 360)
+    guest, own = sharpness(frame[10:300]), sharpness(frame[340:630])
+    assert own > 200
+    assert guest > 200 if blur == "off" else guest < 20
+
+
+@pytest.mark.ffmpeg
+def test_guest_is_hidden_in_horizontal_format(chat_video, tmp_path):
+    plan = EditPlan(source=str(chat_video), start_time=0, end_time=4, chat=ChatPlan(windows=WINDOWS), format="16:9",
+                    shots=[CropShot(start=0, end=1.5, layout="fit_blur")], subtitles=SubtitleStyle(enabled=False),
+                    output=OutputSettings(height=1280, preset="ultrafast"))
+    frame = first_frame(render(plan, probe(chat_video), tmp_path / "wide.mp4", tmp_path)[0])
+    left, top, width, height = 64, 0, 1152, 720  # кадр 16:10 внутри 16:9
+    def part(a: Area) -> np.ndarray:
+        x, y = left + a.x * width, top + a.y * height
+        return frame[int(y):int(y + a.h * height), int(x):int(x + a.w * width)]
+    assert sharpness(part(WINDOWS.guest)) < 20 < 200 < sharpness(part(WINDOWS.own))
+
+
+@pytest.mark.ffmpeg
+def test_director_uses_manual_windows_and_warns_when_lost(director, chat_video, monkeypatch):
+    from conftest import make_transcript
+
+    from rekortertik.director.service import WindowSearch
+    from rekortertik.scoring import Window, score_window
+    media = probe(chat_video)
+    settings = ProcessingSettings(ocr=False, min_clip=3)
+    analysis = VideoAnalysis(media=media, transcript=make_transcript(step=0.1))
+    candidate = score_window(analysis, Window(0, 3.5), settings)
+    manual = PlanOptions(chat=ChatSettings(windows=WINDOWS))
+    plan = director.create_edit_plan(chat_video, analysis, candidate, [], settings, manual)
+    assert plan.chat and plan.chat.windows == WINDOWS and plan.shots[0].layout == "chat" and not plan.privacy_warning
+    monkeypatch.setattr(director, "recording_windows", lambda *_: WINDOWS)
+    monkeypatch.setattr(director, "clip_windows", lambda *_: WindowSearch().windows)
+    lost = director.create_edit_plan(chat_video, analysis, candidate, [], settings)
+    assert lost.chat is None
+    assert any(i.code == "privacy" for i in director.validate_edit_plan(lost, media).issues)
+
+
+def test_subtitles_move_under_the_seam():
+    from conftest import make_words
+    plan = EditPlan(source="x", start_time=0, end_time=3, shots=[CropShot(start=0, end=3, layout="chat")], words=make_words("раз два"))
+    assert "\\an8\\pos(" in build_ass(plan)
+    assert "\\an8" not in build_ass(plan.model_copy(update={"shots": [CropShot(start=0, end=3, layout="face")]}))
+
+
+def test_v1_settings_still_load():
+    old = ProcessingSettings().model_dump(mode="json")
+    for key in ("chat", "censor", "viewers"):
+        del old[key]
+    old["subtitles"]["position"] = "lower"
+    assert ProcessingSettings.model_validate(old).subtitles.position == "auto"
+    new = ProcessingSettings(subtitles=SubtitleStyle(position="lower")).model_dump(mode="json")
+    assert ProcessingSettings.model_validate(new).subtitles.position == "lower"

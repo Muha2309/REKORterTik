@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 
 STAGES = {
     "process": ["download", "probe", "audio", "transcribe", "visual", "select", "preview"],
-    "render": ["render"],
+    "render": ["render", "viewers"],
 }
 
 
@@ -124,7 +124,7 @@ class Pipeline:
                                                   [Hook.model_validate(h) for h in row.hooks], settings, PlanOptions())
             if self.director.validate_edit_plan(plan, analysis.media).ok:
                 with self.db.session() as s:
-                    clip = ClipRow(video_id=video_id, candidate_id=row.id, plan=plan.model_dump(mode="json"))
+                    clip = ClipRow(video_id=video_id, candidate_id=row.id, plan=plan.model_copy(update={"viewers": settings.viewers}).model_dump(mode="json"))
                     s.add(clip)
                     s.flush()
                     enqueue(s, "render", video_id, clip.id, priority=5)
@@ -150,11 +150,16 @@ class Pipeline:
             video = s.get_one(Video, clip.video_id)
             media = MediaInfo.model_validate(video.media)
             title, video_id = video.title, video.id
+            settings = ProcessingSettings.model_validate(video.settings)
         if preview:
             target = self.cache.dir_for(analysis_key(video_id)) / "previews" / f"{clip_id}.mp4"
         else:
             target = export_path(self.config.exports_dir, title, video_id, plan)
-        result = self.director.render_clip(plan, media, target, lambda p: report("render", p))
+        result = self.director.render_clip(plan, media, target, lambda p: report("render", p), listen=not preview)
+        report("render", 1)
+        if result.quality.passed and plan.viewers:
+            result.review = self.director.review(Path(result.path), plan, settings.llm)
+        report("viewers", 1)
         if not preview:
             write_sidecars(target, plan)
         with self.db.session() as s:

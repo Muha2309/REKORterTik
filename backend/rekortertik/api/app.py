@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import __version__
-from ..cache import CacheStore
+from ..cache import CacheStore, fingerprint
 from ..config import get_config
 from ..database import AppSetting, CandidateRow, ClipRow, Database, Job, Video, new_id
 from ..director import Director, PlanOptions
@@ -36,7 +36,16 @@ from ..queue.pipeline import STAGES, analysis_key, load_analysis
 from ..queue.service import ACTIVE, control, enqueue
 from ..queue.supervisor import Supervisor
 from ..scene_analysis.visual import grab_frame
-from ..schemas import Candidate, EditPlan, Hook, OutputSettings, PlanValidation, ProcessingSettings
+from ..schemas import (
+    Candidate,
+    ChatWindows,
+    EditPlan,
+    Hook,
+    MediaInfo,
+    OutputSettings,
+    PlanValidation,
+    ProcessingSettings,
+)
 from ..scoring import Window, score_window
 from ..subtitle_engine import FONTS
 
@@ -57,6 +66,10 @@ class ProcessRequest(BaseModel):
     settings: ProcessingSettings | None = None
 
 
+class WindowsRequest(BaseModel):
+    windows: ChatWindows | None = None
+
+
 class CandidatePatch(BaseModel):
     start_time: float = Field(ge=0)
     end_time: float = Field(gt=0)
@@ -66,6 +79,7 @@ class RenderRequest(BaseModel):
     options: PlanOptions = PlanOptions()
     outputs: list[OutputSettings] = Field(default_factory=lambda: [OutputSettings()], min_length=1, max_length=6)
     preview: bool = False
+    viewers: bool = False  # показать предпросмотр ИИ-зрителям
 
 
 class PlanResponse(BaseModel):
@@ -111,6 +125,7 @@ def clip_view(clip: ClipRow, job: Job | None) -> dict:
             "encoder": clip.result["encoder"] if clip.result else None,
             "seconds_spent": clip.result["seconds_spent"] if clip.result else None,
             "quality": clip.result["quality"] if clip.result else None,
+            "review": clip.result.get("review") if clip.result else None,
             "job": job_view(job), "created_at": clip.created_at.isoformat() + "Z"}
 
 
@@ -338,6 +353,25 @@ def create_app(start_workers: bool = True, director: Director | None = None) -> 
         return FileResponse(grab_frame(Path(video.path), t, target, width=480),
                             headers={"Cache-Control": "max-age=86400"})
 
+    @app.get("/api/videos/{video_id}/windows", tags=["videos"])
+    def get_windows(video_id: str, s: S) -> dict:
+        """Окна видеочата: указанные вручную или найденные автоматически."""
+        video = find(s, Video, video_id, "Ролик")
+        if not video.path or not Path(video.path).is_file() or not video.media:
+            raise HTTPException(404, "Файл не найден")
+        settings, path = ProcessingSettings.model_validate(video.settings), Path(video.path)
+        found = boss.recording_windows(path, fingerprint(path), MediaInfo.model_validate(video.media), settings.chat)
+        return {"manual": settings.chat.windows is not None, "windows": found.model_dump() if found else None}
+
+    @app.put("/api/videos/{video_id}/windows", tags=["videos"])
+    def put_windows(video_id: str, body: WindowsRequest, s: S) -> dict:
+        """Запоминает окна для этого ролика. null возвращает автоматический поиск."""
+        video = find(s, Video, video_id, "Ролик")
+        settings = ProcessingSettings.model_validate(video.settings)
+        chat = settings.chat.model_copy(update={"windows": body.windows})
+        video.settings = settings.model_copy(update={"chat": chat}).model_dump(mode="json")
+        return {"manual": body.windows is not None, "windows": body.windows.model_dump() if body.windows else None}
+
     # ---------- Моменты и монтаж ----------
     @app.patch("/api/candidates/{candidate_id}", tags=["editing"])
     def edit_candidate(candidate_id: str, body: CandidatePatch, s: S) -> dict:
@@ -377,11 +411,13 @@ def create_app(start_workers: bool = True, director: Director | None = None) -> 
         plan, validation, row = make_plan(s, candidate_id, body.options)
         if not validation.ok:
             raise RekorterError("; ".join(i.message for i in validation.issues if i.level == "error"))
+        watch = body.viewers if body.preview else ProcessingSettings.model_validate(
+            find(s, Video, row.video_id, "Ролик").settings).viewers
         outputs = [OutputSettings(height=640, preset="ultrafast", crf=28)] if body.preview else body.outputs
         result = []
         for output in outputs:
             clip = ClipRow(video_id=row.video_id, candidate_id=row.id, preview=body.preview,
-                           plan=plan.model_copy(update={"output": output}).model_dump(mode="json"))
+                           plan=plan.model_copy(update={"output": output, "viewers": watch}).model_dump(mode="json"))
             s.add(clip)
             s.flush()
             job = enqueue(s, "render", row.video_id, clip.id, priority=10 if body.preview else 5)

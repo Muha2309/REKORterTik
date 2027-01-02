@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from ..profanity import is_profane
 from ..schemas import Candidate, ContentType, Hook
 from ..scoring.text import (
     CONTROVERSY,
@@ -14,10 +15,13 @@ from ..scoring.text import (
     EMOTION,
     NUMBER,
     QUESTION,
+    STOP,
     USEFUL,
+    WORD,
     keywords,
     shorten,
     stems_hit,
+    tokens,
 )
 
 MIN_HOOKS = 5
@@ -43,6 +47,8 @@ def hook_problems(text: str, transcript: str, seconds: float | None = None) -> l
         problems.append("длина")
     if any(p.search(text) for p in BANNED):
         problems.append("запрещённая формулировка")
+    if any(is_profane(w) for w in text.split()):
+        problems.append("мат")
     known = set(NUMBER.findall(transcript))
     if seconds:
         known.add(str(round(seconds)))
@@ -53,6 +59,32 @@ def hook_problems(text: str, transcript: str, seconds: float | None = None) -> l
         if _plain(quote.rstrip("…")) not in source:
             problems.append("цитата, которой нет в ролике")
     return problems
+
+
+def _stem(word: str) -> str:
+    word = word.lower().replace("ё", "е")
+    return word[:max(4, len(word) - 3)]
+
+
+def invented(text: str, facts: str, allowed: float = 0.34) -> bool:
+    """Правда, если заметной части смысловых слов нет в речи и на экране: модель пересказала то, чего не было."""
+    source = {w.replace("ё", "е") for w in tokens(facts)}
+    unknown, total = 0, 0
+    for match in WORD.finditer(text):
+        word = match.group()
+        if len(word) < 4 or word.lower() in STOP:
+            continue
+        total += 1
+        if not any(s.startswith(_stem(word)) for s in source):
+            name = word[:1].isupper() and match.start() > 0 and text[:match.start()].rstrip()[-1:] not in (".", "!", "?", "«", "\"")
+            if name:
+                return True  # выдуманное имя или название
+            unknown += 1
+    return total > 0 and unknown / total > allowed
+
+
+def quoted(quote: str, facts: str) -> bool:
+    return bool(_plain(quote)) and _plain(quote) in _plain(facts)
 
 
 def _is_ru(candidate: Candidate, language: str) -> bool:

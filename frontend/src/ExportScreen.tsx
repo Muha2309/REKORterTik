@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { get, post, type Clip, type Output, type PlanOptions, type System, type VideoDetail } from './api'
-import { Badge, Bar, Check, Num, PLATFORM, Select, time, usePoll } from './ui'
+import { Badge, Bar, Check, Num, PLATFORM, Select, time, usePoll, Viewers } from './ui'
 
 const DEFAULT: Output = { height: 1920, fps: 30, codec: 'h264', container: 'mp4', crf: 20, bitrate_kbps: null, preset: 'veryfast', use_gpu: true }
 const SIZE: Record<string, string> = { 640: '360p, черновик', 1280: '720p', 1920: '1080p', 2560: '1440p' }
@@ -35,6 +35,7 @@ export function ExportScreen({ videoId, momentId, drafts, system, act }: {
               {c.duration ? `, ${time(c.duration)}` : ''}</p>
             <p><Badge status={c.status} /> {c.quality && (c.quality.checks.every(q => q.passed) ? 'Проверка качества пройдена' :
               c.quality.checks.filter(q => !q.passed).map(q => `${q.name}: ${q.detail}`).join('; '))}</p>
+            {c.review && <Viewers review={c.review} />}
             {c.path && <p className="path">{c.path}</p>}
             {c.error && <p className="error">{c.error}</p>}
             {c.status === 'running' && <Bar value={c.job?.progress ?? 0} label="Рендер" />}

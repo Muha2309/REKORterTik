@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { Job } from './api'
+import type { Job, Review } from './api'
 
 export const STATUS: Record<string, string> = {
   new: 'Не обработан', queued: 'В очереди', running: 'В работе', paused: 'На паузе', done: 'Готово', failed: 'Ошибка',
@@ -7,7 +7,7 @@ export const STATUS: Record<string, string> = {
 }
 export const STAGE: Record<string, string> = {
   download: 'Загрузка', probe: 'Свойства', audio: 'Звук', transcribe: 'Речь', visual: 'Картинка', select: 'Отбор',
-  preview: 'Копия для просмотра', render: 'Рендер',
+  preview: 'Копия для просмотра', render: 'Рендер', viewers: 'ИИ-зрители',
 }
 export const CONTENT: Record<string, string> = {
   informational: 'Информационный', educational: 'Образовательный', motivational: 'Мотивационный', dramatic: 'Драматический',
@@ -16,7 +16,9 @@ export const CONTENT: Record<string, string> = {
 export const PLATFORM: Record<string, string> = { tiktok: 'TikTok', reels: 'Reels', shorts: 'Shorts', youtube: 'YouTube' }
 export const LAYOUT: Record<string, string> = {
   auto: 'Авто', face: 'Лицо крупно', center: 'По центру', fit_blur: 'Весь кадр на размытом фоне', split: 'Экран сверху, лицо снизу',
+  chat: 'Видеочат: собеседник сверху, вы снизу',
 }
+export const BLUR: Record<string, string> = { window: 'Всё окно собеседника', face: 'Только лицо', off: 'Не размывать' }
 export const RISK: Record<string, string> = {
   no_speech: 'Нет речи', incomplete_thought: 'Мысль не завершена', low_transcript_confidence: 'Речь распознана неуверенно',
   noisy_audio: 'Шумный звук', shorter_than_requested: 'Короче заданного', medical_claim: 'Медицинская тема',
@@ -97,6 +99,16 @@ export function Stages({ job }: { job: Job }) {
       <Bar value={s.progress} label={STAGE[s.name] ?? s.name} />
     </li>)}
   </ol>
+}
+
+export function Viewers({ review }: { review: Review }) {
+  return <div className="review">
+    <b>ИИ-зрители</b>
+    <p className="muted">{review.left_early ? `Ушли бы раньше конца: ${review.left_early} из ${review.viewers}${review.leave_at !== null ? `, обычно около ${time(review.leave_at)}` : ''}.`
+      : `Все ${review.viewers} досмотрели бы до конца.`} Это мнение модели, а не прогноз просмотров.</p>
+    {review.issues.length === 0 ? <p>Подтверждённых замечаний нет.</p> : <ul>{review.issues.map((i, n) => <li key={n}>
+      {i.sec !== null && `${time(i.sec)}, `}{i.proof}: {i.problem.replace(/[.\s]+$/, '')}.{i.fix && ` Что сделать: ${i.fix.replace(/[.\s]+$/, '')}.`} {i.votes > 1 && <b>Сказали {i.votes}.</b>}</li>)}</ul>}
+  </div>
 }
 
 export function Badge({ status }: { status: string }) {

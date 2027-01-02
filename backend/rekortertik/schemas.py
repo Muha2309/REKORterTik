@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -40,6 +40,11 @@ class MediaInfo(Strict):
 
 
 # ---------- Транскрипция ----------
+class TimeSpan(Strict):
+    start: Seconds
+    end: Seconds
+
+
 class Word(Strict):
     start: Seconds
     end: Seconds
@@ -103,6 +108,26 @@ class Box(Strict):
     @property
     def cy(self) -> float:
         return self.y + self.h / 2
+
+
+class Area(Strict):
+    """Окно на экране в долях кадра. В отличие от Box проверяется: его может прислать пользователь."""
+    x: float = Field(ge=0, lt=1)
+    y: float = Field(ge=0, lt=1)
+    w: float = Field(ge=0.05, le=1)
+    h: float = Field(ge=0.05, le=1)
+
+    @model_validator(mode="after")
+    def _inside(self) -> Area:
+        if self.x + self.w > 1.001 or self.y + self.h > 1.001:
+            raise ValueError("Окно выходит за край кадра")
+        return self
+
+
+class ChatWindows(Strict):
+    """Два видеоокна видеочата: own это автор записи, guest это собеседник."""
+    own: Area
+    guest: Area
 
 
 class FrameFaces(Strict):
@@ -172,6 +197,7 @@ class LayoutMode(StrEnum):
     center = "center"  # type: ignore[assignment]
     fit_blur = "fit_blur"
     split = "split"  # type: ignore[assignment]
+    chat = "chat"  # видеочат: собеседник сверху, автор снизу
 
 
 class SubtitleStyle(Strict):
@@ -183,7 +209,7 @@ class SubtitleStyle(Strict):
     highlight_color: HexColor = "#FFD400"
     uppercase: bool = False
     max_words: int = Field(default=4, ge=1, le=8)
-    position: Literal["lower", "middle"] = "lower"
+    position: Literal["auto", "lower", "middle"] = "auto"  # auto: внизу, а в видеочате под стыком окон
 
 
 class AudioSettings(Strict):
@@ -193,6 +219,12 @@ class AudioSettings(Strict):
     volume_db: float = Field(default=0, ge=-30, le=12)
     music_file: str | None = None  # имя файла в data/music; по умолчанию музыки нет
     music_db: float = Field(default=-22, ge=-50, le=0)
+
+
+class ChatSettings(Strict):
+    mode: Literal["auto", "off"] = "auto"
+    blur: Literal["window", "face", "off"] = "window"  # что размывать у собеседника
+    windows: ChatWindows | None = None  # указаны вручную; None = искать автоматически
 
 
 class LLMSettings(Strict):
@@ -231,6 +263,18 @@ class ProcessingSettings(Strict):
     subtitles: SubtitleStyle = SubtitleStyle()
     audio: AudioSettings = AudioSettings()
     llm: LLMSettings = LLMSettings()
+    chat: ChatSettings = ChatSettings()
+    censor: bool = True  # мат: *** в текстах, неразборчиво в звуке
+    viewers: bool = True  # ИИ-зрители смотрят готовый клип, если подключена модель
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_v1(cls, data: Any) -> Any:
+        """Настройки первой версии хранили «внизу» как значение по умолчанию, а не как выбор человека."""
+        if isinstance(data, dict) and "chat" not in data and isinstance(data.get("subtitles"), dict) \
+                and data["subtitles"].get("position") == "lower":
+            return {**data, "subtitles": {**data["subtitles"], "position": "auto"}}
+        return data
 
     @model_validator(mode="after")
     def _ranges(self) -> ProcessingSettings:
@@ -314,6 +358,22 @@ class CropShot(Strict):
         return self
 
 
+class ChatPlan(Strict):
+    windows: ChatWindows
+    blur: Literal["window", "face", "off"] = "window"
+    # Куда смотрит камера внутри окон (в долях окна).
+    own_x: float = Field(default=0.5, ge=0, le=1)
+    own_y: float = Field(default=0.45, ge=0, le=1)
+    own_fit: bool = False  # люди стоят шире кадра: окно показываем целиком
+    guest_x: float = Field(default=0.5, ge=0, le=1)
+
+
+class Listener(Strict):
+    """Чем переслушать заменённый мат."""
+    model: str
+    language: str | None = None
+
+
 class EditPlan(Strict):
     source: str
     start_time: Seconds
@@ -322,6 +382,11 @@ class EditPlan(Strict):
     platform: Platform = Platform.tiktok
     shots: list[CropShot] = Field(min_length=1, max_length=120)
     words: list[Word] = []  # время исходника
+    chat: ChatPlan | None = None
+    privacy_warning: str = ""  # почему собеседник может быть виден
+    censor: list[TimeSpan] = []  # мат, время исходника
+    listener: Listener | None = None
+    viewers: bool = False  # показать клип ИИ-зрителям
     hook: str = Field(default="", max_length=90)
     hook_seconds: float = Field(default=3.0, ge=0, le=10)
     title: str = Field(default="", max_length=150)
@@ -362,9 +427,27 @@ class QualityReport(Strict):
     checks: list[QualityCheckItem]
 
 
+class ViewerIssue(Strict):
+    sec: float | None = None
+    problem: str
+    proof: str
+    fix: str = ""
+    votes: int = 1  # сколько зрителей сказали об этом
+
+
+class ViewerReview(Strict):
+    """Мнение восьми ИИ-зрителей. Замечания без подтверждения в ролике отбрасываются."""
+    viewers: int
+    left_early: int  # сколько ушли бы до конца
+    leave_at: float | None = None  # середина этих моментов
+    issues: list[ViewerIssue] = []
+    rejected: int = 0
+
+
 class RenderResult(Strict):
     path: str
     duration: float
     encoder: str
     seconds_spent: float
     quality: QualityReport
+    review: ViewerReview | None = None

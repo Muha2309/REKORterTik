@@ -4,10 +4,17 @@ export interface Stage { name: string; progress: number; seconds: number }
 export interface Job { id: string; status: Status; stopping: boolean; stages: Stage[]; progress: number; error: string | null }
 export interface Subtitles {
   enabled: boolean; template: 'bold' | 'clean' | 'box' | 'neon'; font: string; size: number; color: string
-  highlight_color: string; uppercase: boolean; max_words: number; position: 'lower' | 'middle'
+  highlight_color: string; uppercase: boolean; max_words: number; position: 'auto' | 'lower' | 'middle'
 }
 export interface AudioOptions {
   normalize: boolean; target_lufs: number; denoise: boolean; volume_db: number; music_file: string | null; music_db: number
+}
+export interface Area { x: number; y: number; w: number; h: number }
+export interface ChatWindows { own: Area; guest: Area }
+export interface Chat { mode: 'auto' | 'off'; blur: 'window' | 'face' | 'off'; windows: ChatWindows | null }
+export interface Review {
+  viewers: number; left_early: number; leave_at: number | null; rejected: number
+  issues: { sec: number | null; problem: string; proof: string; fix: string; votes: number }[]
 }
 export interface Settings {
   language: string; subtitle_language: 'source' | 'en'; whisper_model: string; device: string; speed: string; ocr: boolean
@@ -15,6 +22,7 @@ export interface Settings {
   cutting: string; content_type: string; energy: number; prefer_face: boolean; layout: string; platform: string
   zoom_cuts: boolean; soft_transitions: boolean; title: string; signature: string; hashtags: string[]
   subtitles: Subtitles; audio: AudioOptions
+  chat: Chat; censor: boolean; viewers: boolean
   llm: { provider: string; model: string; language: string; send_frames: boolean }
 }
 export interface Media { duration: number; width: number; height: number; fps: number; size_bytes: number; audio_tracks: unknown[] }
@@ -30,7 +38,7 @@ export interface Moment {
   suggested_title: string; suggested_caption: string; cover_text: string; risk_flags: string[]; source_quotes: string[]
   hooks: Hook[]
 }
-export interface Word { start: number; end: number; text: string }
+export interface Word { start: number; end: number; text: string; probability: number }
 export interface Segment { start: number; end: number; text: string; speaker: string | null; words: Word[] }
 export interface TimelineEvent { kind: string; start: number; end: number; strength: number }
 export interface VideoDetail extends Video {
@@ -43,12 +51,14 @@ export interface PlanOptions {
   hook?: string | null; hook_seconds?: number; title?: string | null; caption?: string | null; cover_text?: string | null
   hashtags?: string[] | null; format?: string | null; platform?: string | null; layout?: string | null
   subtitles?: Subtitles | null; audio?: AudioOptions | null; soft_transitions?: boolean | null
+  chat?: Chat | null; censor?: boolean | null; word_fixes?: Record<string, string>
 }
 export interface Clip {
   id: string; video_id: string; candidate_id: string | null; status: Status; error: string | null; title: string; hook: string
   caption: string; hashtags: string[]; platform: string; format: string; output: Output; file: string | null; path: string | null
   duration: number | null; encoder: string | null; seconds_spent: number | null; job: Job | null
   quality: { passed: boolean; checks: { name: string; passed: boolean; detail: string; critical: boolean }[] } | null
+  review: Review | null
 }
 export interface System {
   ffmpeg: boolean; ocr: boolean; cuda: boolean; nvenc: boolean; workers: number; workers_alive: number; disk_free_gb: number

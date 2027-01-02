@@ -182,3 +182,15 @@ def test_safe_name():
     assert safe_name("../../a b?.mp4") == "a b.mp4"
     assert safe_name("???.mp4") == "video.mp4"
     assert safe_name("C:\\x\\Клип №1.mkv") == "Клип 1.mkv"
+
+
+def test_chat_windows_are_saved_per_video(client, sample_video):
+    video = client.post("/api/videos/upload", files={"files": ("chat.mp4", sample_video.read_bytes())}).json()["added"][0]
+    url = f"/api/videos/{video['id']}/windows"
+    assert client.get(url).json() == {"manual": False, "windows": None}
+    own, guest = {"x": 0.5, "y": 0.1, "w": 0.4, "h": 0.6}, {"x": 0.05, "y": 0.1, "w": 0.4, "h": 0.6}
+    assert client.put(url, json={"windows": {"own": own, "guest": guest}}).status_code == 200
+    assert client.get(url).json() == {"manual": True, "windows": {"own": own, "guest": guest}}
+    assert client.put(url, json={"windows": {"own": {**own, "w": 0.9}, "guest": guest}}).status_code == 422
+    client.put(url, json={"windows": None})
+    assert client.get(url).json()["manual"] is False
