@@ -236,6 +236,25 @@ def _own_side(w: ChatWindows) -> tuple[bool, bool]:
     return w.own.x + w.own.w / 2 > w.guest.x + w.guest.w / 2 + 0.1, w.own.y + w.own.h / 2 > w.guest.y + w.guest.h / 2 + 0.1
 
 
+def _sides(a: Area) -> tuple[float, float, float, float]:
+    return a.x, a.y, a.x + a.w, a.y + a.h
+
+
+def _trims(small: ChatWindows, big: ChatWindows) -> bool:
+    """Та же пара окон, у которой с одной и той же стороны отрезана лишняя полоса.
+
+    Мебель в одном окне так не сработает: у второго окна граница при этом не сдвинется.
+    """
+    moved = []
+    for a, b in ((small.own, big.own), (small.guest, big.guest)):
+        inward = [(q - p) * (1 if k < 2 else -1) for k, (p, q) in enumerate(zip(_sides(b), _sides(a), strict=True))]
+        changed = [k for k, v in enumerate(inward) if abs(v) > 0.012]
+        if len(changed) != 1 or inward[changed[0]] < 0:
+            return False
+        moved.append((changed[0], round(_sides(a)[changed[0]], 3)))
+    return moved[0][0] == moved[1][0] and abs(moved[0][1] - moved[1][1]) < 0.02
+
+
 def detect_recording(frames: list[np.ndarray], part: int = 12) -> ChatWindows | None:
     """Окна по кадрам всей записи. Если их размер менялся, ищет по частям и верит большинству, чьё окно где."""
     found = detect_windows(frames)
@@ -243,9 +262,16 @@ def detect_recording(frames: list[np.ndarray], part: int = 12) -> ChatWindows | 
         return found
     # Из кадров с разным размером окон может сложиться рамка, которой нет ни на одном из них.
     if found and sum(still_there([f], found, enough=0.2) for f in frames) >= 0.7 * len(frames):
-        return found
+        whole = found
+    else:
+        whole = None
     parts = [detect_windows(frames[i:i + part]) for i in range(0, len(frames) - part // 2, part // 2)]
     some = [p for p in parts if p]
+    if whole:
+        # Раньше на месте кнопок могло стоять окно, тогда по всей записи полоса кнопок кажется живой.
+        trimmed = [p for p in some if _trims(p, whole) and _own_side(p) == _own_side(whole)]
+        agree = [p for p in some if _distance(p.own, whole.own) + _distance(p.guest, whole.guest) < 0.02]
+        return trimmed[-1] if len(trimmed) >= max(2, len(agree)) else whole
     if not some:
         return None
     sides = [_own_side(p) for p in some]
@@ -260,7 +286,8 @@ def _distance(a: Area, b: Area) -> float:
 def check_clip(frames: list[np.ndarray], whole: ChatWindows) -> WindowSearch:
     """Окна для одного момента и предупреждение, если собеседник может оказаться не закрыт."""
     # Общие окна надёжнее: за короткий момент и неподвижный шкаф выглядит рамкой.
-    windows = whole if still_there(frames, whole) else detect_windows(frames, own_near=whole.own)
+    local = detect_windows(frames, own_near=whole.own)
+    windows = whole if still_there(frames, whole) and not (local and _trims(local, whole)) else local
     if windows is None:
         return WindowSearch(warning="В этом моменте видеочат не найден, лица не размыты. "
                                     "Проверьте клип или укажите окна вручную.")

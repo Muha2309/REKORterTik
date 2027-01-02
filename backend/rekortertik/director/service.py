@@ -282,7 +282,7 @@ class Director:
                 log.warning("Окна видеочата не определены: %s", exc)
                 return WindowSearch()
 
-        return self.cache.get_or_compute(key, "windows", {"v": 2}, WindowSearch, search).windows
+        return self.cache.get_or_compute(key, "windows", {"v": 3}, WindowSearch, search).windows
 
     def clip_windows(self, source: Path, key: str, media: MediaInfo, chat: ChatSettings, start: float,
                      end: float) -> WindowSearch:
@@ -291,7 +291,7 @@ class Director:
         if whole is None or chat.windows:
             return WindowSearch(windows=whole)
         return self.cache.get_or_compute(
-            key, "clip-windows", {"v": 2, "start": start, "end": end, "whole": whole.model_dump()}, WindowSearch,
+            key, "clip-windows", {"v": 3, "start": start, "end": end, "whole": whole.model_dump()}, WindowSearch,
             lambda: check_clip(load_frames(source, media, spread(start, end, 14), self.cache.dir_for(key) / "windows"), whole))
 
     # ---------- 5. План монтажа ----------

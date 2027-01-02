@@ -274,3 +274,32 @@ def test_v1_settings_still_load():
     assert ProcessingSettings.model_validate(old).subtitles.position == "auto"
     new = ProcessingSettings(subtitles=SubtitleStyle(position="lower")).model_dump(mode="json")
     assert ProcessingSettings.model_validate(new).subtitles.position == "lower"
+
+
+def moving_chat(big=20, low=8):
+    """Большую часть записи окна наверху, а в начале они мельче и стоят на месте нынешних кнопок."""
+    rng = np.random.default_rng(7)
+    frames = []
+    for i in range(low + big):
+        f = np.full((600, 960, 3), 24, np.uint8)
+        f[147:528, 190:770] = 50
+        f[528:531, 186:774] = f[144:147, 186:774] = 110  # рамка программы стоит всегда
+        f[144:531, 187:190] = f[144:531, 770:773] = f[144:531, 478:480] = 110
+        y0, y1 = (330, 528) if i < low else (147, 390)
+        f[y0:y1, 190:478] = cv2.resize(rng.integers(60, 255, (5, 6, 3), np.uint8), (288, y1 - y0))
+        f[y0:y1, 480:770] = cv2.add(np.full((y1 - y0, 290, 3), 150, np.uint8), rng.integers(0, 8, (y1 - y0, 290, 3), np.uint8))
+        cv2.circle(f, (620 + int(rng.integers(-20, 20)), (y0 + y1) // 2 + 20), 60, (80, 90, 180), -1)
+        if i >= low:
+            for x in (200, 300, 400, 520, 640):
+                cv2.rectangle(f, (x, 430), (x + 80, 480), (180, 120, 40), -1)
+        frames.append(f)
+    return frames
+
+
+def test_buttons_stay_outside_when_windows_moved_earlier(faces_in_both):
+    frames = moving_chat()
+    whole = detect_recording(frames)
+    found = check_clip(frames[10:24], whole)
+    assert found.windows and abs(found.windows.guest.y + found.windows.guest.h - 390 / 600) < 0.012, (whole, found)
+    assert abs(found.windows.own.y + found.windows.own.h - 390 / 600) < 0.012
+    assert abs(whole.guest.y + whole.guest.h - 390 / 600) < 0.012
