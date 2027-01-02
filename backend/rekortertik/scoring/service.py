@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..profanity import clean_text, is_profane
 from ..schemas import (
     Candidate,
     ClipFormat,
@@ -210,8 +211,10 @@ def score_window(analysis: VideoAnalysis, window: Window, settings: ProcessingSe
 
     ranked = sorted(sentences, key=lambda s: (
         2 * bool(QUESTION.search(s.text)) + len(stems_hit(s.text, CURIOSITY + EMOTION + CONTROVERSY))
+        - 3 * any(is_profane(w) for w in s.text.split())  # для заголовка лучше фраза без мата
         + 0.5 * bool(NUMBER.search(s.text)) - 0.02 * abs(len(s.text) - 60)), reverse=True)
-    quotes = [s.text for s in ranked[:3]]
+    clean = clean_text if settings.censor else str
+    quotes = [clean(s.text) for s in ranked[:3]]
     title = shorten(quotes[0], 70) if quotes else "Момент без речи"
     tags = keywords(text, 3)
     return Candidate(
@@ -220,7 +223,7 @@ def score_window(analysis: VideoAnalysis, window: Window, settings: ProcessingSe
         reason="; ".join(reasons).capitalize(),
         recommended_format=recommend_format(analysis, start, end),
         suggested_title=title,
-        suggested_caption=shorten(sentences[0].text, 160) if sentences else "",
+        suggested_caption=shorten(clean(sentences[0].text), 160) if sentences else "",
         cover_text=shorten(quotes[0], 40) if quotes else (tags[0] if tags else "Смотрите момент"),
         risk_flags=risks, source_quotes=quotes,
     )

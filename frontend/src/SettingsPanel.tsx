@@ -1,5 +1,5 @@
 import type { Settings, System } from './api'
-import { Check, CONTENT, Field, LAYOUT, Num, PLATFORM, Select } from './ui'
+import { BLUR, Check, CONTENT, Field, LAYOUT, Num, PLATFORM, Select } from './ui'
 
 const LANGUAGES = { auto: 'Определить', ru: 'Русский', en: 'Английский', uk: 'Украинский', pl: 'Польский', de: 'Немецкий', es: 'Испанский', fr: 'Французский' }
 
@@ -24,6 +24,13 @@ export function SettingsPanel({ value: s, onChange, system }: { value: Settings;
       <Num label="Моментов с ролика" value={s.max_clips} min={1} max={50} onChange={max_clips => set({ max_clips })} />
       <Num label="Сразу рендерить" value={s.auto_render} min={0} max={10} onChange={auto_render => set({ auto_render })} />
     </div>
+    <details>
+      <summary>Видеочат и мат</summary>
+      <Check label="Находить окна видеочата" value={s.chat.mode === 'auto'} onChange={on => set({ chat: { ...s.chat, mode: on ? 'auto' : 'off' } })} />
+      {s.chat.mode === 'auto' && <Select label="Размывать у собеседника" value={s.chat.blur} options={BLUR} hint={s.chat.blur === 'face' ? 'Поиск лица может ошибиться. Всё окно надёжнее.' : undefined}
+        onChange={v => set({ chat: { ...s.chat, blur: v as Settings['chat']['blur'] } })} />}
+      <Check label="Убирать мат из текста и звука" value={s.censor} onChange={censor => set({ censor })} />
+    </details>
     <details>
       <summary>Монтаж</summary>
       <Select label="Вырезание пауз" value={s.cutting} onChange={cutting => set({ cutting })}
@@ -51,6 +58,7 @@ export function SettingsPanel({ value: s, onChange, system }: { value: Settings;
       {cloud && <p className="muted">Текст моментов уйдёт провайдеру, запросы могут быть платными.
         {system && !system.providers[s.llm.provider] && ' Ключ не задан в .env, поэтому пока работают локальные правила.'}</p>}
       {s.llm.provider !== 'heuristic' && <Check label="Отправлять и кадры (нужна мультимодальная модель)" value={s.llm.send_frames} onChange={send_frames => llm({ send_frames })} />}
+      {s.llm.provider !== 'heuristic' && <Check label="Показывать клипы ИИ-зрителям" value={s.viewers} onChange={viewers => set({ viewers })} />}
       <Select label="Язык хуков" value={s.llm.language} options={{ auto: 'Как в ролике', ru: 'Русский', en: 'Английский' }} onChange={language => llm({ language })} />
       <Select label="Субтитры" value={s.subtitle_language} options={{ source: 'На языке ролика', en: 'Перевод на английский' }}
         onChange={v => set({ subtitle_language: v as Settings['subtitle_language'] })} />

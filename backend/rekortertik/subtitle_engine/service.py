@@ -9,7 +9,7 @@ from functools import lru_cache
 from PIL import ImageFont
 
 from ..layout_engine.safe_zones import SAFE_ZONES, frame_size
-from ..schemas import CropShot, EditPlan, SubtitleStyle, Word
+from ..schemas import CropShot, EditPlan, LayoutMode, SubtitleStyle, Word
 
 FONTS = ["Inter", "Montserrat", "Open Sans", "Roboto", "DejaVu Sans"]
 
@@ -152,7 +152,10 @@ def build_ass(plan: EditPlan) -> str:
             lines.append(f"Dialogue: 2,{_time(0)},{_time(min(plan.hook_seconds, total))},Hook,,0,0,0,,"
                          f"{{\\pos({x},{round(y + i * hook_size * 1.42)})\\fs{hook_size}\\fad(80,150)}}{line}")
     if style.enabled:
-        y = height * (1 - zone.bottom) if style.position == "lower" else height * 0.58
+        # В видеочате строка стоит сразу под стыком окон и не закрывает ни одно лицо.
+        seam = style.position == "auto" and any(s.layout == LayoutMode.chat for s in plan.shots)
+        y = height * 0.526 if seam else height * 0.58 if style.position == "middle" else height * (1 - zone.bottom)
+        anchor = "\\an8" if seam else ""
         highlight = _color(style.highlight_color)
         keys = {_norm(k) for k in plan.keywords}
         for group in group_words(map_words(plan.words, plan.shots), style, max_width, round(size * 1.05), total):
@@ -173,7 +176,7 @@ def build_ass(plan: EditPlan) -> str:
                     else:
                         parts.append(value)
                 lines.append(f"Dialogue: 1,{_time(start)},{_time(end)},Sub,,0,0,0,,"
-                             f"{{\\pos({x},{round(y)})\\fs{fit}}}{' '.join(parts)}")
+                             f"{{{anchor}\\pos({x},{round(y)})\\fs{fit}}}{' '.join(parts)}")
     return "\n".join(lines) + "\n"
 
 

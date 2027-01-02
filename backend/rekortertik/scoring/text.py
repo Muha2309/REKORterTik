@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from ..profanity import is_profane
+
 QUESTION = re.compile(r"\?|^(почему|зачем|как|что если|кто|сколько|когда|why|how|what if|what|who|when)\b", re.I)
 NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 WORD = re.compile(r"[^\W\d_][\w-]*", re.U)
@@ -52,7 +54,7 @@ def tokens(text: str) -> list[str]:
 
 def keywords(text: str, limit: int = 6) -> list[str]:
     """Самые частые содержательные слова фрагмента; при равенстве важнее длинные."""
-    found = [w for w in tokens(text) if len(w) >= 4 and w not in STOP]
+    found = [w for w in tokens(text) if len(w) >= 4 and w not in STOP and not is_profane(w)]
     return [w for w, _ in sorted(Counter(found).items(), key=lambda kv: (-kv[1], -len(kv[0]), found.index(kv[0])))][:limit]
 
 

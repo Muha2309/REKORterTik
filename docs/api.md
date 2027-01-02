@@ -48,6 +48,8 @@ curl -o clip.mp4 "$API/clips/CLIP_ID/file?download=true"
 | `GET /api/videos/{id}` | транскрипция, события, моменты |
 | `POST /api/videos/{id}/process` | `{"settings": {...}}`, без `settings` берутся сохранённые |
 | `POST /api/videos/{id}/hide` | убрать из списка, файлы остаются |
+| `GET /api/videos/{id}/windows` | окна видеочата |
+| `PUT /api/videos/{id}/windows` | `{"windows": {"own": {"x":0.5,"y":0.1,"w":0.4,"h":0.6}, "guest": {...}}}`, `null` ищет автоматически |
 | `GET /api/videos/{id}/media` | видео для плеера, поддерживает Range |
 | `GET /api/videos/{id}/frame?t=12.5` | кадр JPEG |
 

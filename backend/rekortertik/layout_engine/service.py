@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 
-from ..schemas import Box, ClipFormat, CropShot, FrameFaces, LayoutMode, TrackPoint, VideoAnalysis
+from ..schemas import (
+    Area,
+    Box,
+    ChatPlan,
+    ChatWindows,
+    ClipFormat,
+    CropShot,
+    FrameFaces,
+    LayoutMode,
+    MediaInfo,
+    TrackPoint,
+    VideoAnalysis,
+)
 
 CUT_ZOOM = 1.08
 
@@ -59,6 +73,28 @@ def choose_layout(analysis: VideoAnalysis, start: float, end: float, requested: 
     return LayoutMode.face, float(np.clip(focus_x, 0, 1)), focus_y
 
 
+def plan_chat(windows: ChatWindows, blur: Literal["window", "face", "off"], faces: list[FrameFaces],
+              media: MediaInfo) -> ChatPlan:
+    """Наводит камеру внутри окон так, чтобы поместились все, кто сидит у автора."""
+    def people(area: Area) -> list[Box]:
+        return [Box(x=(b.x - area.x) / area.w, y=(b.y - area.y) / area.h, w=b.w / area.w, h=b.h / area.h)
+                for f in faces for b in f.faces
+                if area.x < b.cx < area.x + area.w and area.y < b.cy < area.y + area.h]
+
+    own, guest = people(windows.own), people(windows.guest)
+    plan = ChatPlan(windows=windows, blur=blur)
+    if guest:
+        plan.guest_x = float(np.clip(np.median([b.cx for b in guest]), 0, 1))
+    if own:
+        left, right = (float(np.clip(np.percentile([b.x for b in own], 8), 0, 1)),
+                       float(np.clip(np.percentile([b.x + b.w for b in own], 92), 0, 1)))
+        share = min(1.0, 9 / 8 / (windows.own.w * media.width / (windows.own.h * media.height)))
+        plan.own_x = (left + right) / 2
+        plan.own_y = float(np.clip(np.median([b.cy for b in own]), 0, 1))
+        plan.own_fit = right - left > share / CUT_ZOOM
+    return plan
+
+
 def camera_track(faces: list[FrameFaces], start: float, end: float, focus_x: float,
                  crop_share: float) -> list[TrackPoint]:
     """Плавный путь камеры за главным лицом. Пока лицо почти на месте, камера стоит."""
@@ -96,7 +132,8 @@ def camera_track(faces: list[FrameFaces], start: float, end: float, focus_x: flo
 
 
 def build_shots(analysis: VideoAnalysis, keep: list[tuple[float, float]], cuts: list[float], requested: LayoutMode,
-                fmt: ClipFormat, zoom_cuts: bool, dense: list[FrameFaces] | None = None) -> list[CropShot]:
+                fmt: ClipFormat, zoom_cuts: bool, dense: list[FrameFaces] | None = None,
+                chat: ChatPlan | None = None) -> list[CropShot]:
     ratio = 9 / 16 if fmt == ClipFormat.vertical else 16 / 9
     shots: list[CropShot] = []
     for index, (start, end) in enumerate(keep):
@@ -106,11 +143,17 @@ def build_shots(analysis: VideoAnalysis, keep: list[tuple[float, float]], cuts: 
                 inner.append(cut)
         inner.append(end)
         for a, b in zip(inner, inner[1:], strict=False):
+            if chat and fmt == ClipFormat.vertical and requested in (LayoutMode.auto, LayoutMode.chat):
+                shots.append(CropShot(start=round(a, 3), end=round(b, 3), layout=LayoutMode.chat,
+                                      zoom=CUT_ZOOM if zoom_cuts and index % 2 and not chat.own_fit else 1.0))
+                continue
             if fmt == ClipFormat.horizontal:
                 same = abs(analysis.media.width / analysis.media.height - ratio) < 0.1
                 layout, x, y = (LayoutMode.center if same else LayoutMode.fit_blur), 0.5, 0.5
             else:
-                layout, x, y = choose_layout(analysis, a, b, requested, ratio)
+                # Видеочат выбран, но окна не найдены: решаем как обычно.
+                wanted = LayoutMode.auto if requested == LayoutMode.chat else requested
+                layout, x, y = choose_layout(analysis, a, b, wanted, ratio)
             # Лёгкий наезд через одну склейку делает вырезанную паузу похожей на смену плана.
             zoom = CUT_ZOOM if zoom_cuts and index % 2 and layout == LayoutMode.face else 1.0
             share = min(1.0, ratio / (analysis.media.width / analysis.media.height)) / zoom

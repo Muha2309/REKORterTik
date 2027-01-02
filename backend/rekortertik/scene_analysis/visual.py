@@ -28,9 +28,9 @@ FACE_MODEL = Path(__file__).parent.parent / "assets" / "face_detection_yunet_202
 class FaceDetector:
     """YuNet из OpenCV Zoo. Видит и наклонённые, и повёрнутые лица; работает на CPU."""
 
-    def __init__(self, width: int, height: int):
+    def __init__(self, width: int, height: int, threshold: float = 0.7):
         self.size = (width, height)
-        self.net = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", self.size, score_threshold=0.7)
+        self.net = cv2.FaceDetectorYN.create(str(FACE_MODEL), "", self.size, score_threshold=threshold)
 
     def find(self, bgr: np.ndarray) -> list[Box]:
         _, found = self.net.detect(bgr)
